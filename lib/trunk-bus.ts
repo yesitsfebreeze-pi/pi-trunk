@@ -1,10 +1,12 @@
 // One owner for the work-trunk campaign loop.
 //
-// The loop lives in the worktrunk capability; other capabilities (autopilot)
-// drive it. Extensions cannot call each other, but they share this module
-// instance — same resolved path, one ESM realm — so worktrunk registers its
-// driver here and a controller asks for it. No driver registered means the
-// capability is not loaded: throw, never degrade into a silent no-op.
+// The loop lives in pi-trunk; other packages (pi-autopilot) drive it.
+// Extensions cannot call each other, and since the split each package
+// carries its own COPY of this file — module identity no longer works as
+// the rendezvous. The driver therefore lives on globalThis under a
+// Symbol.for key: one process, one registry entry, any copy of this module
+// reaches the same slot. No driver registered means pi-trunk is not
+// loaded: throw, never degrade into a silent no-op.
 
 export type CampaignStatus = {
 	active: boolean;
@@ -24,14 +26,15 @@ export type CampaignDriver = {
 	status(): CampaignStatus;
 };
 
-let driver: CampaignDriver | null = null;
+const SLOT = Symbol.for("pi.trunk-campaign-driver");
 
 export function registerCampaign(next: CampaignDriver): void {
-	driver = next;
+	(globalThis as any)[SLOT] = next;
 }
 
 export function trunkCampaign(): CampaignDriver {
+	const driver = (globalThis as any)[SLOT] as CampaignDriver | undefined;
 	if (!driver)
-		throw new Error("worktrunk capability not loaded — no campaign to drive");
+		throw new Error("pi-trunk not loaded — no campaign to drive");
 	return driver;
 }
