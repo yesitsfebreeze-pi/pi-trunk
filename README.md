@@ -19,6 +19,13 @@ lib/trunk-bus).
 - **lib/trunk-bus.ts** — the campaign driver seam other packages (autopilot)
   drive; copied in at extraction time, never imported across repos.
 
+## pi-sandbox.sh
+
+OS-level containment complementing write-scope: `bash pi-sandbox.sh [pi args...]`
+runs pi inside a bubblewrap sandbox — host read-only except the repo root
+and the pi config dir. Requires `bwrap`. Pair, don't substitute: write-scope
+is the per-session guard, this is the process boundary underneath it.
+
 ## Install
 
 ```

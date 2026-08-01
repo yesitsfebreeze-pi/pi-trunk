@@ -9,7 +9,13 @@
 // and an unscoped session is untouched. worktree-setup.sh round-trips a
 // worktreePath from stdin JSON into .pi/write-scope.
 import { execSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -36,7 +42,9 @@ for (const part of ["lib/pkg-root.ts", "lib/trunk-bus.ts"])
 
 const results = [];
 const check = (name, cond, extra = "") =>
-	results.push(`${cond ? "PASS" : "FAIL"}  ${name}${extra ? ` — ${extra}` : ""}`);
+	results.push(
+		`${cond ? "PASS" : "FAIL"}  ${name}${extra ? ` — ${extra}` : ""}`,
+	);
 
 const makePi = () => {
 	const handlers = new Map();
@@ -121,7 +129,10 @@ check("write outside scope blocked", outside?.block === true);
 const inside = await fire(
 	guardPi,
 	"tool_call",
-	{ toolName: "write", input: { path: join(scoped, "inside/ok.txt"), content: "x" } },
+	{
+		toolName: "write",
+		input: { path: join(scoped, "inside/ok.txt"), content: "x" },
+	},
 	gctx,
 );
 check("write inside scope passes", inside?.block !== true);
