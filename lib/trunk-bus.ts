@@ -1,4 +1,4 @@
-// One owner for the work-trunk campaign loop.
+// One owner for the work-trunk routine loop.
 //
 // The loop lives in pi-trunk; other packages (pi-autopilot) drive it.
 // Extensions cannot call each other, and since the split each package
@@ -8,33 +8,33 @@
 // reaches the same slot. No driver registered means pi-trunk is not
 // loaded: throw, never degrade into a silent no-op.
 
-export type CampaignStatus = {
+export type RoutineStatus = {
 	active: boolean;
 	focus: string | null;
 	roam: boolean;
 	iteration: number;
 };
 
-export type CampaignDriver = {
+export type RoutineDriver = {
 	// Same argument grammar as `/trunk`: "" | "status" | "on" | "roam" | "off"
 	// | a target. One parser, two commands.
 	apply(arg: string, ctx: any): void;
-	// Same, minus the immediate first iteration: the campaign is live but the
+	// Same, minus the immediate first iteration: the routine is live but the
 	// loop starts at the next settle, so a caller with its own bootstrap turn
 	// runs first and the loop follows it.
 	arm(arg: string, ctx: any): void;
-	status(): CampaignStatus;
+	status(): RoutineStatus;
 };
 
-const SLOT = Symbol.for("pi.trunk-campaign-driver");
+const SLOT = Symbol.for("pi.trunk-routine-driver");
 
-export function registerCampaign(next: CampaignDriver): void {
+export function registerRoutine(next: RoutineDriver): void {
 	(globalThis as any)[SLOT] = next;
 }
 
-export function trunkCampaign(): CampaignDriver {
-	const driver = (globalThis as any)[SLOT] as CampaignDriver | undefined;
+export function trunkRoutine(): RoutineDriver {
+	const driver = (globalThis as any)[SLOT] as RoutineDriver | undefined;
 	if (!driver)
-		throw new Error("pi-trunk not loaded — no campaign to drive");
+		throw new Error("pi-trunk not loaded — no routine to drive");
 	return driver;
 }

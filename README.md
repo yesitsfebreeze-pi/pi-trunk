@@ -5,7 +5,7 @@ experiments run in their own tree, writers stay in their lane — merged from
 four former windmill homes (worktrunk, write-scope, worktree-setup,
 lib/trunk-bus).
 
-- **/trunk** — `<file|symbol|goal>` runs a measured experiment campaign in a
+- **/trunk** — `<file|symbol|goal>` runs a measured experiment routine in a
   per-agent git worktree: `worktrunk.sh log` first (a drop row is a refuted
   idea — don't retry it), one hypothesis, open, verify, keep or drop.
   `/trunk roam` picks a new target each iteration; `off` stops. Protocol:

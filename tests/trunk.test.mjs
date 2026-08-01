@@ -1,9 +1,9 @@
-// Regression suite for pi-trunk — campaign loop + write-scope guard.
+// Regression suite for pi-trunk — routine loop + write-scope guard.
 //
 //   node --experimental-strip-types tests/trunk.test.mjs
 //
 // Copies both extensions + libs into a scratch package and asserts:
-// /trunk registers and the campaign driver lands on the shared trunk-bus
+// /trunk registers and the routine driver lands on the shared trunk-bus
 // (same module instance), on/off drives the loop state, the write-scope
 // guard blocks writes outside the declared tree and passes writes inside,
 // and an unscoped session is untouched. worktree-setup.sh round-trips a
@@ -93,9 +93,9 @@ check("/trunk registered", trunkPi.commands.has("trunk"));
 const bus = await import(pathToFileURL(join(SCRATCH, "lib/trunk-bus.ts")).href);
 let driver = null;
 try {
-	driver = bus.trunkCampaign();
+	driver = bus.trunkRoutine();
 } catch {}
-check("campaign driver registered on the bus", driver !== null);
+check("routine driver registered on the bus", driver !== null);
 
 const notes = [];
 const uiCtx = {
@@ -104,14 +104,14 @@ const uiCtx = {
 };
 await fire(trunkPi, "session_start", {}, uiCtx);
 driver.apply("fix the widget", uiCtx);
-check("campaign active after target", driver.status().active === true);
+check("routine active after target", driver.status().active === true);
 check("focus latched", driver.status().focus === "fix the widget");
 check(
 	"first iteration dispatched",
 	trunkPi.sent.some((t) => t.includes("Work trunk iteration 1")),
 );
 driver.apply("off", uiCtx);
-check("off stops the campaign", driver.status().active === false);
+check("off stops the routine", driver.status().active === false);
 
 // ── write-scope guard
 const scoped = join(SCRATCH, "scoped");

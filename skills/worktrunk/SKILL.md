@@ -1,6 +1,6 @@
 ---
 name: worktrunk
-description: Run a change as an experiment in a long-lived git worktree — open, edit, verify, keep or drop. Use before any non-trivial edit, and for every iteration of a `/trunk` campaign.
+description: Run a change as an experiment in a long-lived git worktree — open, edit, verify, keep or drop. Use before any non-trivial edit, and for every iteration of a `/trunk` routine.
 ---
 
 # worktrunk — try it in the trunk, not in the tree
