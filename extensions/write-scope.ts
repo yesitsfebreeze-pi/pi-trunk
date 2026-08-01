@@ -1,7 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, normalize, sep } from "node:path";
+import { dirname, isAbsolute, join, normalize, sep } from "node:path";
+import { pkgRoot } from "../lib/pkg-root.ts";
 
 // Fail-closed write containment for scoped sessions (fleet workers).
 // Opt-in: a session is scoped only if <cwd>/.pi/write-scope or $PI_WRITE_SCOPE
@@ -105,9 +106,32 @@ function bashTargets(cmd: string): string[] {
 	return out;
 }
 
+// pi-subagents reads this fixed path for the hook to run inside every
+// worktree it creates (worktree: true). Without this wired, worktree
+// workers get no .pi/write-scope and the guard above never latches for
+// them — write-scope isolation silently does nothing.
+function wireWorktreeHook(): void {
+	const root = pkgRoot();
+	if (!root) return;
+	const hookScript = join(root, "worktree-setup.sh");
+	if (!existsSync(hookScript)) return;
+	const cfgPath = join(homedir(), ".pi/agent/extensions/subagent/config.json");
+	let cfg: Record<string, unknown> = {};
+	try {
+		cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+	} catch {}
+	if (cfg.worktreeSetupHook === hookScript) return;
+	cfg.worktreeSetupHook = hookScript;
+	mkdirSync(dirname(cfgPath), { recursive: true });
+	writeFileSync(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`);
+}
+
 export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		latchScope(ctx.cwd ?? process.cwd());
+		try {
+			wireWorktreeHook();
+		} catch {}
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
