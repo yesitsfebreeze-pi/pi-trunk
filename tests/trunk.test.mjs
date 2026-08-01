@@ -65,6 +65,9 @@ const makePi = () => {
 		registerCommand(name, spec) {
 			commands.set(name, spec);
 		},
+		registerTool(spec) {
+			// no-op for trunk_dispatch tool
+		},
 		sendUserMessage(text) {
 			sent.push(text);
 		},

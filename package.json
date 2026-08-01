@@ -3,11 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "description": "pi extension: worktree experiment isolation — /trunk campaign loop (open/verify/keep/drop via worktrunk.sh, ledger prevents retrying refuted ideas), write-scope guard confining a session to its declared tree, worktree-setup hook auto-scoping every pi-subagents worktree. One job, formerly four places.",
-  "keywords": ["pi-package"],
+  "keywords": [
+    "pi-package"
+  ],
   "scripts": {
     "test": "for f in tests/*.test.mjs; do node --experimental-strip-types $f || exit 1; done"
   },
   "pi": {
-    "extensions": ["extensions/trunk.ts", "extensions/write-scope.ts"]
-  }
+    "extensions": [
+      "extensions/trunk.ts",
+      "extensions/write-scope.ts"
+    ]
+  },
+  "type": "module"
 }

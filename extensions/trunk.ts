@@ -1,4 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pkgRoot } from "../lib/pkg-root";
 import { registerCampaign } from "../lib/trunk-bus";
@@ -116,9 +118,10 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		const what = roam ? "roam" : (focus ?? "open");
+		const label = `trunk #${iteration} ${what.length > 28 ? `${what.slice(0, 28)}…` : what}`;
 		ui?.setStatus?.(
 			STATUS_KEY,
-			`trunk #${iteration} ${what.length > 28 ? `${what.slice(0, 28)}…` : what}`,
+			ui?.theme?.fg("accent", label) ?? label,
 		);
 	}
 
@@ -241,6 +244,48 @@ export default function (pi: ExtensionAPI) {
 			"Work trunk campaign: on|roam|off|status, or a file/symbol/goal to improve",
 		handler: async (args: string, ctx: any) => {
 			apply(String(args || ""), ctx);
+		},
+	});
+
+	// trunk_dispatch — spawn an isolated agent worktree
+	pi.registerTool({
+		name: "trunk_dispatch",
+		description: "Create an isolated git worktree with write-scope, for spawning a sub-agent. Returns the worktree path. Use with pi-launch to run an agent there.",
+		parameters: {
+			type: "object",
+			properties: {
+				branch: { type: "string", description: "Branch name for the worktree (default: pi-dispatch-<name>)" },
+				base: { type: "string", description: "Base branch (default: current branch)" },
+				path: { type: "string", description: "Worktree path (default: ../<branch>)" },
+			},
+			required: [],
+		},
+		handler: async (args: { branch?: string; base?: string; path?: string }) => {
+			const cwd = process.cwd();
+			const name = args.branch || `pi-dispatch-${process.pid}`;
+			const base = args.base || "main";
+			const wpath = args.path || join(cwd, "..", name);
+
+			// Create worktree
+			try {
+				execFileSync("git", ["worktree", "add", "-b", name, wpath, base], {
+					cwd, stdio: ["ignore", "pipe", "ignore"], timeout: 15_000,
+				});
+			} catch (e) {
+				return { error: `Failed to create worktree: ${e.message || e}` };
+			}
+
+			// Write write-scope file
+			const scopeDir = join(wpath, ".pi");
+			mkdirSync(scopeDir, { recursive: true });
+			writeFileSync(join(wpath, ".pi", "write-scope"), wpath + "\n");
+
+			return {
+				worktree: wpath,
+				branch: name,
+				command: `cd ${wpath} && pi -p "<goal>"`,
+				note: "Run the agent in this worktree with pi-launch or directly. Write-scope is pre-configured.",
+			};
 		},
 	});
 }

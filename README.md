@@ -16,8 +16,10 @@ lib/trunk-bus).
 - **worktree-setup.sh** — pi-subagents worktree hook: writes
   `.pi/write-scope = <worktreePath>` into each fresh worktree, so every
   isolated worker is auto-confined. Zero per-launch wiring.
-- **lib/trunk-bus.ts** — the campaign driver seam other packages (autopilot)
-  drive; copied in at extraction time, never imported across repos.
+- **`trunk_dispatch`** — tool: create an isolated git worktree with
+  write-scope pre-configured, for spawning a sub-agent. Returns the worktree
+  path, branch name, and a `pi -p` command to run the agent there. Use with
+  `pi-launch` for background agent management.
 
 ## pi-sandbox.sh
 
