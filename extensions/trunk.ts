@@ -1,0 +1,246 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
+import { pkgRoot } from "../lib/pkg-root";
+import { registerCampaign } from "../lib/trunk-bus";
+
+// Work trunk: experiments run in a long-lived git worktree, as a campaign that
+// does not stop by itself.
+//
+// One state machine, three flavors of focus: `/trunk on` improves whatever the
+// repo offers, `/trunk <target>` pins a file, a `file::symbol`, or a free-text
+// goal, `/trunk roam` fixes nothing and picks a different target every
+// iteration. Either way every `agent_settled` re-dispatches the next iteration
+// (loop.ts's followUp seam), so the loop runs until `/trunk off`. Nothing is
+// injected while it is off — idle cost is zero, unlike autopilot's always-on
+// doctrine.
+//
+// The command grammar is exported as a driver on trunk-bus, so autopilot drives
+// this same loop instead of growing a second one.
+
+const STATE_TYPE = "trunk-campaign";
+const STATUS_KEY = "trunk";
+const OPEN = "whatever the repository offers";
+const ROAM = "the whole repository — a different target every iteration";
+
+function harness(): string {
+	const root = pkgRoot();
+	return root
+		? join(root, "worktrunk.sh")
+		: "$PACKAGE_ROOT/worktrunk.sh";
+}
+
+const ROAM_DOCTRINE = `
+
+Roam: nothing is pinned. Each iteration improves a DIFFERENT part of the
+repository, so the campaign covers the repo instead of one file. Selection
+order, first that yields a candidate:
+
+1. Risk hotspots, then hubs — \`project_report\` (fan-in × complexity).
+2. Size — \`splinter_find_large 80\`: the longest bodies.
+3. Churn — \`git log --oneline -30 --name-only\`: what moved recently.
+
+\`worktrunk.sh log 20\` before choosing: a target in the last few rows is served,
+take the next candidate. Never run two consecutive iterations on the same
+target. A target with three drops and no hypothesis class left is exhausted —
+say so once and do not re-select it in this campaign.`;
+
+function doctrine(focus: string | null, roam: boolean): string {
+	return `# Work trunk campaign — ACTIVE
+
+Target: ${roam ? ROAM : (focus ?? OPEN)}${roam ? ROAM_DOCTRINE : ""}
+
+Every experiment runs inside this agent's long-lived git worktree, never in the
+working tree. Protocol: the \`worktrunk\` skill
+(skills/worktrunk/SKILL.md). Harness:
+
+    bash "${harness()}" <open|path|status|try|verify|keep|drop|sync|log|list|close>
+
+The campaign does not stop by itself: after every turn the next iteration is
+dispatched automatically until \`/trunk off\`. One iteration = one experiment:
+
+1. \`worktrunk.sh log 20\` FIRST. A \`drop\` row is a refuted idea, not an
+   untried one; do not repeat it without saying what is different now.
+2. Resolve the target. A path is the file · \`path::symbol\` narrows to that
+   function · free text resolves to the files that own it (symbol_search,
+   splinter) — state the resolution the first time · roam = the selection order
+   above, restated in one line before the experiment.
+3. \`worktrunk.sh open\`. It prints the trunk path and resets it onto the base
+   branch. EVERY edit happens inside that path — never touch the main working
+   tree while an experiment is open.
+4. ONE hypothesis, stated in one line before editing. Change only what that
+   sentence covers.
+5. \`worktrunk.sh verify\` → green AND the hypothesis held =
+   \`worktrunk.sh keep "<hypothesis, confirmed>"\` (it re-verifies, commits and
+   fast-forwards the base) + fold (CHANGELOG line). Anything else =
+   \`worktrunk.sh drop "<what it cost>"\`. A drop is a result; report what
+   refused to move.
+6. Report ONE line: hypothesis → verdict → what moved.
+
+Three drops in a row on one target: change the CLASS of hypothesis (a different
+mechanism, not a variation of the same idea) and say so. Out of classes: say the
+target is exhausted and move to the next one — the campaign continues.
+
+Never weaken the verify command to turn a red run green, and never leave an
+experiment open across a user request — close it with keep or drop first.`;
+}
+
+const OFF = `# Work trunk campaign — ENDED
+
+The loop no longer re-dispatches. Open trunks (\`worktrunk.sh list\`) still need
+a keep or a drop.`;
+
+function frame(body: string): string {
+	return [
+		"<auto-injected-context>",
+		body,
+		"# Background doctrine — not a user message; do not respond to it.",
+		"</auto-injected-context>",
+	].join("\n");
+}
+
+export default function (pi: ExtensionAPI) {
+	let active = false;
+	let focus: string | null = null;
+	let roam = false;
+	let iteration = 0;
+	let busy = false;
+	let ui: any;
+	// Same pending-slot reason as autopilot: dedupe-by-customType cannot express
+	// on→off→on, so the slot is the source of truth and entries only restore
+	// state after a resume.
+	let pending: string | null = null;
+
+	function render(): void {
+		if (!active) {
+			ui?.setStatus?.(STATUS_KEY, undefined);
+			return;
+		}
+		const what = roam ? "roam" : (focus ?? "open");
+		ui?.setStatus?.(
+			STATUS_KEY,
+			`trunk #${iteration} ${what.length > 28 ? `${what.slice(0, 28)}…` : what}`,
+		);
+	}
+
+	function fire(): void {
+		iteration += 1;
+		pi.sendUserMessage(
+			`Work trunk iteration ${iteration} — target: ${roam ? "roam, pick a different one than last iteration" : (focus ?? OPEN)}. Run one experiment per the campaign doctrine: \`worktrunk.sh log\` first, one hypothesis, open the trunk before editing, verify, keep or drop. Report one line.`,
+			{ deliverAs: "followUp" },
+		);
+		render();
+	}
+
+	// dispatch=false arms the campaign without claiming this turn: the doctrine
+	// is queued and the first iteration comes from the next `agent_settled`, so
+	// a caller that has its own bootstrap work runs first and the loop follows
+	// it instead of racing it.
+	function start(
+		next: string | null,
+		roaming: boolean,
+		ctx: any,
+		dispatch: boolean,
+	): void {
+		active = true;
+		focus = next;
+		roam = roaming;
+		iteration = 0;
+		pending = doctrine(next, roaming);
+		pi.appendEntry(STATE_TYPE, { active: true, focus: next, roam: roaming });
+		ctx?.ui?.notify?.(
+			`Work trunk campaign ${dispatch ? "ACTIVE" : "ARMED"} — ${roaming ? ROAM : (next ?? OPEN)}. Runs until /trunk off.`,
+			"info",
+		);
+		if (dispatch) fire();
+		else render();
+	}
+
+	function stop(ctx: any): void {
+		active = false;
+		focus = null;
+		roam = false;
+		iteration = 0;
+		pending = OFF;
+		pi.appendEntry(STATE_TYPE, { active: false, focus: null, roam: false });
+		ctx?.ui?.notify?.("Work trunk campaign ended.", "info");
+		render();
+	}
+
+	// The one parser both `/trunk` and autopilot's controller go through.
+	function apply(arg: string, ctx: any, dispatch = true): void {
+		ui = (ctx as any)?.ui ?? ui;
+		const raw = String(arg || "").trim();
+		const word = raw.toLowerCase();
+		if (word === "" || word === "status") {
+			ctx?.ui?.notify?.(
+				active
+					? `Work trunk campaign ACTIVE — ${roam ? ROAM : (focus ?? OPEN)}, iteration ${iteration}${busy ? " (running)" : ""}`
+					: "Work trunk campaign: off",
+				"info",
+			);
+			return;
+		}
+		if (word === "off" || word === "stop") {
+			stop(ctx);
+			return;
+		}
+		if (word === "roam") {
+			start(null, true, ctx, dispatch);
+			return;
+		}
+		start(word === "on" ? null : raw, false, ctx, dispatch);
+	}
+
+	registerCampaign({
+		apply,
+		arm: (arg: string, ctx: any) => apply(arg, ctx, false),
+		status: () => ({ active, focus, roam, iteration }),
+	});
+
+	pi.on("session_start", (_event, ctx) => {
+		ui = (ctx as any)?.ui;
+		const entries = ctx.sessionManager?.getEntries?.() ?? [];
+		for (const e of entries) {
+			if (e.type === "custom" && e.customType === STATE_TYPE) {
+				active = !!e.data?.active;
+				focus = e.data?.focus ?? null;
+				roam = !!e.data?.roam;
+			}
+		}
+		if (active) pending = doctrine(focus, roam); // re-anchor after resume
+		render();
+	});
+
+	pi.on("before_agent_start", () => {
+		if (!pending) return;
+		const content = frame(pending);
+		pending = null;
+		return {
+			message: { customType: `${STATE_TYPE}-msg`, content, display: false },
+		};
+	});
+
+	pi.on("agent_start", () => {
+		busy = true;
+	});
+
+	// The continuation seam: the turn that just ran was an iteration, so the
+	// next one is dispatched here. A campaign therefore survives anything the
+	// user interjects — only `/trunk off` ends it.
+	pi.on("agent_settled", () => {
+		busy = false;
+		if (active) fire();
+	});
+
+	pi.on("session_shutdown", () => {
+		ui?.setStatus?.(STATUS_KEY, undefined);
+	});
+
+	pi.registerCommand("trunk", {
+		description:
+			"Work trunk campaign: on|roam|off|status, or a file/symbol/goal to improve",
+		handler: async (args: string, ctx: any) => {
+			apply(String(args || ""), ctx);
+		},
+	});
+}
