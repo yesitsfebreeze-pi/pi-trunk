@@ -30,12 +30,7 @@ writeFileSync(
 	JSON.stringify({ name: "pi-trunk", type: "module", pi: {} }),
 );
 for (const part of ["extensions/trunk.ts", "extensions/write-scope.ts"]) {
-	writeFileSync(
-		join(SCRATCH, part),
-		readFileSync(join(ROOT, part), "utf8")
-			.replace('"../lib/pkg-root"', '"../lib/pkg-root.ts"')
-			.replace('"../lib/trunk-bus"', '"../lib/trunk-bus.ts"'),
-	);
+	writeFileSync(join(SCRATCH, part), readFileSync(join(ROOT, part), "utf8"));
 }
 for (const part of ["lib/pkg-root.ts", "lib/trunk-bus.ts"])
 	writeFileSync(join(SCRATCH, part), readFileSync(join(ROOT, part), "utf8"));

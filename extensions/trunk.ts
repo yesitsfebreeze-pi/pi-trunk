@@ -2,8 +2,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pkgRoot } from "../lib/pkg-root";
-import { registerRoutine } from "../lib/trunk-bus";
+import { pkgRoot } from "../lib/pkg-root.ts";
+import { registerRoutine } from "../lib/trunk-bus.ts";
 
 // Work trunk: experiments run in a long-lived git worktree, as a routine that
 // does not stop by itself.
