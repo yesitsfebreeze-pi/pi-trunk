@@ -205,9 +205,10 @@ export default function (pi: ExtensionAPI) {
 		const entries = ctx.sessionManager?.getEntries?.() ?? [];
 		for (const e of entries) {
 			if (e.type === "custom" && e.customType === STATE_TYPE) {
-				active = !!e.data?.active;
-				focus = e.data?.focus ?? null;
-				roam = !!e.data?.roam;
+				const data = (e as any).data;
+				active = !!data?.active;
+				focus = data?.focus ?? null;
+				roam = !!data?.roam;
 			}
 		}
 		if (active) pending = doctrine(focus, roam); // re-anchor after resume
@@ -250,6 +251,7 @@ export default function (pi: ExtensionAPI) {
 	// trunk_dispatch — spawn an isolated agent worktree
 	pi.registerTool({
 		name: "trunk_dispatch",
+		label: "Trunk dispatch",
 		description: "Create an isolated git worktree with write-scope, for spawning a sub-agent. Returns the worktree path. Use with pi-launch to run an agent there.",
 		parameters: {
 			type: "object",
@@ -260,7 +262,8 @@ export default function (pi: ExtensionAPI) {
 			},
 			required: [],
 		},
-		handler: async (args: { branch?: string; base?: string; path?: string }) => {
+		execute: async (_id: string, params: any) => {
+			const args = (params ?? {}) as { branch?: string; base?: string; path?: string };
 			const cwd = process.cwd();
 			const name = args.branch || `pi-dispatch-${process.pid}`;
 			const base = args.base || "main";
@@ -271,8 +274,11 @@ export default function (pi: ExtensionAPI) {
 				execFileSync("git", ["worktree", "add", "-b", name, wpath, base], {
 					cwd, stdio: ["ignore", "pipe", "ignore"], timeout: 15_000,
 				});
-			} catch (e) {
-				return { error: `Failed to create worktree: ${e.message || e}` };
+			} catch (e: any) {
+				return {
+					content: [{ type: "text" as const, text: `Failed to create worktree: ${e?.message || e}` }],
+					details: {},
+				};
 			}
 
 			// Write write-scope file
@@ -280,12 +286,13 @@ export default function (pi: ExtensionAPI) {
 			mkdirSync(scopeDir, { recursive: true });
 			writeFileSync(join(wpath, ".pi", "write-scope"), wpath + "\n");
 
-			return {
-				worktree: wpath,
-				branch: name,
-				command: `cd ${wpath} && pi -p "<goal>"`,
-				note: "Run the agent in this worktree with pi-launch or directly. Write-scope is pre-configured.",
-			};
+			const text = [
+				`worktree: ${wpath}`,
+				`branch:   ${name}`,
+				`command:  cd ${wpath} && pi -p "<goal>"`,
+				"Run the agent in this worktree with pi-launch or directly. Write-scope is pre-configured.",
+			].join("\n");
+			return { content: [{ type: "text" as const, text }], details: {} };
 		},
 	});
 }
