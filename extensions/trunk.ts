@@ -248,6 +248,108 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	// trunk_cleanup — reclaim disk from old/disconnected worktrees. The
+	// dispatcher below creates worktrees for sub-agents; when the agent is
+	// done the tree stays on disk unless someone removes it. This is that
+	// someone. Actions:
+	//   prune    — `git worktree prune`: drop metadata for trees whose
+	//              directory no longer exists (crashed agents, manual rm).
+	//   list     — enumerate remaining worktrees with branch + dirty state,
+	//              so an agent can see what is left before removing it.
+	//   remove   — `git worktree remove --force` a specific path (default:
+	//              every tree whose branch matches pi-dispatch-*). The path
+	//              is removed too; nothing is left behind.
+	pi.registerTool({
+		name: "trunk_cleanup",
+		label: "Trunk cleanup",
+		description: "Clean up old git worktrees: prune stale metadata, list remaining trees, remove specific or all pi-dispatch worktrees to reclaim disk.",
+		parameters: {
+			type: "object",
+			properties: {
+				action: {
+					type: "string",
+					enum: ["list", "prune", "remove"],
+					description: "What to do: list (default) shows worktrees, prune drops stale metadata, remove deletes worktrees.",
+				},
+				path: { type: "string", description: "Worktree path to remove (action=remove only). Omit to remove all pi-dispatch-* trees." },
+			},
+			required: [],
+		},
+		execute: async (_id: string, params: any) => {
+			const args = (params ?? {}) as { action?: string; path?: string };
+			const action = args.action || "list";
+			const cwd = process.cwd();
+			const out: string[] = [];
+			const err = (m: string) => ({
+				content: [{ type: "text" as const, text: m }],
+				details: {},
+			});
+
+			const run = (cmd: string[]): string => {
+				try {
+					return execFileSync("git", cmd, { cwd, encoding: "utf8", timeout: 15_000 });
+				} catch (e: any) {
+					return `git ${cmd.join(" ")} failed: ${e?.message || e}`;
+				}
+			};
+
+			if (action === "prune") {
+				run(["worktree", "prune"]);
+				const left = run(["worktree", "list"]).trim();
+				out.push(left || "no worktrees");
+				return {
+					content: [{ type: "text" as const, text: out.join("\n") }],
+					details: {},
+				};
+			}
+
+			if (action === "remove") {
+				const list = run(["worktree", "list", "--porcelain"]);
+				const targets: string[] = [];
+				const lines = list.split("\n");
+				let wt = "";
+				let branch = "";
+				for (const ln of lines) {
+					if (ln.startsWith("worktree ")) wt = ln.slice(9).trim();
+					else if (ln.startsWith("branch ")) branch = ln.slice(7).trim();
+					else if (ln === "") {
+						if (args.path) {
+							if (wt === args.path) targets.push(wt);
+						} else if (branch.includes("pi-dispatch-")) {
+							targets.push(wt);
+						}
+						wt = "";
+						branch = "";
+					}
+				}
+				if (!targets.length) {
+					out.push("nothing to remove");
+					return err(out.join("\n"));
+				}
+				for (const t of targets) {
+					const r = run(["worktree", "remove", "--force", t]);
+					if (r.startsWith("git worktree")) out.push(`failed: ${t} — ${r}`);
+					else out.push(`removed ${t}`);
+				}
+				run(["worktree", "prune"]);
+				out.push("");
+				out.push(run(["worktree", "list"]).trim() || "no worktrees remain");
+				return {
+					content: [{ type: "text" as const, text: out.join("\n") }],
+					details: {},
+				};
+			}
+
+			// list — default
+			const list = run(["worktree", "list"]).trim();
+			out.push(list || "no worktrees");
+			return {
+				content: [{ type: "text" as const, text: out.join("\n") }],
+				details: {},
+			};
+		},
+	});
+
 	// trunk_dispatch — spawn an isolated agent worktree
 	pi.registerTool({
 		name: "trunk_dispatch",
