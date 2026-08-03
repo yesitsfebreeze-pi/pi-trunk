@@ -1,6 +1,6 @@
 {
   "name": "pi-trunk",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "private": true,
   "description": "pi extension: worktree experiment isolation — /trunk routine loop (open/verify/keep/drop via worktrunk.sh, ledger prevents retrying refuted ideas), write-scope guard confining a session to its declared tree, worktree-setup hook auto-scoping every pi-subagents worktree. One job, formerly four places.",
   "keywords": [

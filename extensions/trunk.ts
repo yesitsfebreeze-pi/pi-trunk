@@ -360,7 +360,7 @@ export default function (pi: ExtensionAPI) {
 			properties: {
 				branch: { type: "string", description: "Branch name for the worktree (default: pi-dispatch-<name>)" },
 				base: { type: "string", description: "Base branch (default: current branch)" },
-				path: { type: "string", description: "Worktree path (default: ../<branch>)" },
+				path: { type: "string", description: "Worktree path (default: .pi/worktrees/<branch>)" },
 			},
 			required: [],
 		},
@@ -369,10 +369,11 @@ export default function (pi: ExtensionAPI) {
 			const cwd = process.cwd();
 			const name = args.branch || `pi-dispatch-${process.pid}`;
 			const base = args.base || "main";
-			const wpath = args.path || join(cwd, "..", name);
+			const wpath = args.path || join(cwd, ".pi", "worktrees", name);
 
-			// Create worktree
+			// Create worktree (parent dir first; git won't create nested missing parents)
 			try {
+				mkdirSync(join(cwd, ".pi", "worktrees"), { recursive: true });
 				execFileSync("git", ["worktree", "add", "-b", name, wpath, base], {
 					cwd, stdio: ["ignore", "pipe", "ignore"], timeout: 15_000,
 				});
