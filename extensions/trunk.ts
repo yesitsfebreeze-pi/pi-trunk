@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pkgRoot } from "../lib/pkg-root.ts";
 import { registerRoutine } from "../lib/trunk-bus.ts";
@@ -384,10 +384,18 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 
-			// Write write-scope file
+			// Write write-scope file. The worktree path confines the worker to its
+			// own checkout; the dispatcher's gantt board is appended too, so the
+			// worker can claim/release tickets on the board that governs it
+			// without a round-trip to the dispatcher. Multi-line scope is already
+			// supported by parseScope.
 			const scopeDir = join(wpath, ".pi");
 			mkdirSync(scopeDir, { recursive: true });
-			writeFileSync(join(wpath, ".pi", "write-scope"), wpath + "\n");
+			const board = join(cwd, ".pi", "gantt");
+			const scopeBody = existsSync(board)
+				? `${wpath}\n${board}\n`
+				: `${wpath}\n`;
+			writeFileSync(join(wpath, ".pi", "write-scope"), scopeBody);
 
 			const text = [
 				`worktree: ${wpath}`,

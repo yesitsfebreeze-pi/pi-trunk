@@ -139,6 +139,35 @@ const inside = await fire(
 );
 check("write inside scope passes", inside?.block !== true);
 
+// EXTRA merge: a scoped session gains additional prefixes via env, so a
+// worker dispatched to repo X can write the board that governs it in repo Y.
+const board = join(SCRATCH, "board");
+mkdirSync(join(board, "gantt", "tickets"), { recursive: true });
+const guardPiX = makePi();
+(
+	await import(
+		pathToFileURL(join(SCRATCH, "extensions/write-scope.ts")).href + "?extra"
+	)
+).default(guardPiX);
+const xctx = { cwd: scoped, ui: { notify: () => {} } };
+process.env.PI_WRITE_SCOPE_EXTRA = board;
+await fire(guardPiX, "session_start", {}, xctx);
+delete process.env.PI_WRITE_SCOPE_EXTRA;
+const toBoard = await fire(
+	guardPiX,
+	"tool_call",
+	{ toolName: "write", input: { path: join(board, "gantt", "tickets", "t1.md"), content: "x" } },
+	xctx,
+);
+check("EXTRA prefix lets scoped worker write the board", toBoard?.block !== true);
+const stillOutside = await fire(
+	guardPiX,
+	"tool_call",
+	{ toolName: "write", input: { path: "/tmp/still-evil.txt", content: "x" } },
+	xctx,
+);
+check("EXTRA does not widen scope beyond base+extra", stillOutside?.block === true);
+
 // unscoped session: no latch, everything passes
 const guardPi2 = makePi();
 (
@@ -190,6 +219,21 @@ check(
 	"worktree-setup writes .pi/write-scope",
 	existsSync(join(wt, ".pi/write-scope")) &&
 		readFileSync(join(wt, ".pi/write-scope"), "utf8").trim() === wt,
+);
+
+// worktree-setup appends the dispatcher's board dir so a worktree worker can
+// claim/release tickets on the board that governs it.
+const wt2 = join(SCRATCH, "wt2");
+mkdirSync(wt2, { recursive: true });
+const repoWithBoard = join(SCRATCH, "repo-board");
+mkdirSync(join(repoWithBoard, ".pi", "gantt"), { recursive: true });
+execSync(`bash ${join(ROOT, "worktree-setup.sh")}`, {
+	input: JSON.stringify({ worktreePath: wt2, repoRoot: repoWithBoard }),
+});
+const wt2scope = readFileSync(join(wt2, ".pi/write-scope"), "utf8").trim().split("\n");
+check(
+	"worktree-setup appends board dir when repoRoot has one",
+	wt2scope.length === 2 && wt2scope[0] === wt2 && wt2scope[1] === join(repoWithBoard, ".pi", "gantt"),
 );
 
 for (const line of results) console.log(line);

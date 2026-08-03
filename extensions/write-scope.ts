@@ -12,7 +12,11 @@ import { pkgRoot } from "../lib/pkg-root.ts";
 // pi-sandbox.sh for OS-level confinement.
 //
 // Scope is latched once at session_start from the session's own cwd, so a Bash
-// `cd` into another checkout cannot re-derive a broader scope.
+// `cd` into another checkout cannot re-derive a broader scope. A dispatch may
+// grant ADDITIONAL prefixes via $PI_WRITE_SCOPE_EXTRA (same format); these
+// merge into an already-scoped session so a worker dispatched to repo X can
+// still write the board that governs it in repo Y, without losing worktree
+// containment. Ignored when unscoped.
 
 const FILE_TOOLS = new Set(["write", "edit"]);
 const REDIR = /(?<![\d\->])&?\d?>>?\s*([^\s;&|<>()]+)/g;
@@ -43,17 +47,25 @@ function latchScope(cwd: string): void {
 	const env = process.env.PI_WRITE_SCOPE;
 	if (env !== undefined && env !== "") {
 		scope = parseScope(env, cwd);
-		return;
+	} else {
+		const f = join(cwd, ".pi", "write-scope");
+		if (!existsSync(f)) {
+			scope = null; // unscoped — unrestricted
+		} else {
+			try {
+				scope = parseScope(readFileSync(f, "utf8"), cwd);
+			} catch {
+				scope = []; // scoped but unreadable — fail closed
+			}
+		}
 	}
-	const f = join(cwd, ".pi", "write-scope");
-	if (!existsSync(f)) {
-		scope = null; // unscoped — unrestricted
-		return;
-	}
-	try {
-		scope = parseScope(readFileSync(f, "utf8"), cwd);
-	} catch {
-		scope = []; // scoped but unreadable — fail closed
+	// A dispatch grants a worker EXTRA write prefixes (e.g. the board dir of
+	// the repo that governs it) on top of its base scope, without overriding
+	// the worktree containment. Ignored when unscoped — unrestricted already
+	// covers everything, and applying EXTRA alone would tighten, not loosen.
+	const extra = process.env.PI_WRITE_SCOPE_EXTRA;
+	if (scope !== null && extra && extra.trim()) {
+		scope = [...scope, ...parseScope(extra, cwd)];
 	}
 }
 
