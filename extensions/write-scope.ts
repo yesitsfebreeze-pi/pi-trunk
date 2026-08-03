@@ -61,8 +61,14 @@ function latchScope(cwd: string): void {
 	}
 	// A dispatch grants a worker EXTRA write prefixes (e.g. the board dir of
 	// the repo that governs it) on top of its base scope, without overriding
-	// the worktree containment. Ignored when unscoped — unrestricted already
-	// covers everything, and applying EXTRA alone would tighten, not loosen.
+	// the worktree containment. Trust: EXTRA is read once here, at
+	// session_start, from process.env that ONLY the spawning dispatcher sets —
+	// before any worker tool runs, so a worker cannot widen its own scope
+	// mid-session. It is merged ONLY for an already-scoped session (scope !==
+	// null); an unscoped shell ignores it (unrestricted already covers all).
+	// This is stray-containment, not a security boundary: a worker that
+	// spawns a NESTED `pi` with a forged env/file escapes the same way it
+	// always could via the scope file — OS-level confinement is pi-sandbox.sh.
 	const extra = process.env.PI_WRITE_SCOPE_EXTRA;
 	if (scope !== null && extra && extra.trim()) {
 		scope = [...scope, ...parseScope(extra, cwd)];
