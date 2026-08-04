@@ -6,8 +6,13 @@
 # dispatcher's gantt board dir when it exists, so the write-scope guard
 # confines every worker to its own worktree AND lets it claim/release
 # tickets on the board that governs it. Outputs {} on stdout (no synthetic
-# paths). This is the keystone: zero per-launch wiring, every worktree-
-# isolated worker is auto-contained.
+# paths). Zero per-launch wiring: the file lands in every fresh worktree.
+#
+# The file alone no longer enforces anything — write-scope.ts also requires the
+# session to be inside the gantt pipeline (a `work`/`plan` role, `$CREW_HANDLE`,
+# or an explicit `$PI_WRITE_SCOPE`). That is deliberate: a worktree keeps this
+# file forever, and a later unrelated session in the same checkout should not
+# inherit a finished worker's containment.
 set -eu
 
 input="$(cat)"

@@ -10,9 +10,20 @@ lib/trunk-bus).
   idea — don't retry it), one hypothesis, open, verify, keep or drop.
   `/trunk roam` picks a new target each iteration; `off` stops. Protocol:
   `skills/worktrunk/SKILL.md`, harness: `worktrunk.sh`.
-- **write-scope** — opt-in guard: with `<cwd>/.pi/write-scope` (or
-  `$PI_WRITE_SCOPE`) present, any write tool aimed outside the declared
-  tree is blocked in-process.
+- **write-scope** — guard that binds to the *work*, not to the directory. It
+  blocks a write outside the declared tree only when **both** hold: a scope
+  exists (`<cwd>/.pi/write-scope` or `$PI_WRITE_SCOPE`) **and** the session is
+  inside the gantt pipeline. Three ways to be inside it:
+  `globalThis.__gantt.role` is `work` or `plan` (gantt publishes it on every
+  mode change, so containment lifts the moment you leave the loop — no
+  restart), `$CREW_HANDLE` is set (a crew worker is dispatched work by
+  definition and stays contained for its whole life), or `$PI_WRITE_SCOPE` was
+  set deliberately by a caller.
+
+  The presence of a scope *file* is deliberately **not** enough. A worktree
+  keeps its `.pi/write-scope` forever, so the old rule meant every later
+  session in that checkout inherited a finished worker's containment and got
+  blocked writing files it plainly owned.
 - **worktree-setup.sh** — pi-subagents worktree hook: writes
   `.pi/write-scope = <worktreePath>` into each fresh worktree, so every
   isolated worker is auto-confined. Zero per-launch wiring.

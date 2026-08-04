@@ -109,10 +109,19 @@ driver.apply("off", uiCtx);
 check("off stops the routine", driver.status().active === false);
 
 // ── write-scope guard
+//
+// The guard enforces only while the session is inside the gantt pipeline, so
+// every enforcement case below runs with gantt's published role set to "work".
+// The gate itself is exercised further down, with the role cleared.
 const scoped = join(SCRATCH, "scoped");
 mkdirSync(join(scoped, ".pi"), { recursive: true });
 mkdirSync(join(scoped, "inside"), { recursive: true });
 writeFileSync(join(scoped, ".pi/write-scope"), scoped + "\n");
+
+const wear = (role) => {
+	(globalThis.__gantt ??= {}).role = role;
+};
+wear("work");
 
 const guardPi = makePi();
 (
@@ -167,6 +176,69 @@ const stillOutside = await fire(
 	xctx,
 );
 check("EXTRA does not widen scope beyond base+extra", stillOutside?.block === true);
+
+// ── the pipeline gate: a scope file is a property of the checkout, the loop is
+// a property of the session. Same guard, same scope file, same target — only
+// the published gantt role differs.
+const evil = { toolName: "write", input: { path: "/tmp/evil.txt", content: "x" } };
+
+wear(undefined);
+check(
+	"outside any loop, a scoped checkout writes anywhere",
+	(await fire(guardPi, "tool_call", evil, gctx))?.block !== true,
+);
+
+wear("plan");
+check(
+	"plan loop enforces the same as work",
+	(await fire(guardPi, "tool_call", evil, gctx))?.block === true,
+);
+
+wear("work");
+check(
+	"work loop enforces",
+	(await fire(guardPi, "tool_call", evil, gctx))?.block === true,
+);
+
+// Leaving the loop lifts containment mid-session, without a restart — the
+// everyday case: /gantt plan stop, then get on with unrelated work.
+wear(undefined);
+check(
+	"leaving the loop lifts containment mid-session",
+	(await fire(guardPi, "tool_call", evil, gctx))?.block !== true,
+);
+
+// A crew worker is dispatched work by definition, so it stays contained for its
+// whole life even before it touches the gantt tool.
+process.env.CREW_HANDLE = "w-test";
+check(
+	"crew worker contained with no role set",
+	(await fire(guardPi, "tool_call", evil, gctx))?.block === true,
+);
+delete process.env.CREW_HANDLE;
+check(
+	"and free again once the worker marker is gone",
+	(await fire(guardPi, "tool_call", evil, gctx))?.block !== true,
+);
+
+// An explicit $PI_WRITE_SCOPE means a caller asked for containment on purpose:
+// honour it with no role and no worker marker. Latched at session_start, so a
+// fresh guard instance is needed.
+const guardPiE = makePi();
+(
+	await import(
+		pathToFileURL(join(SCRATCH, "extensions/write-scope.ts")).href + "?explicit"
+	)
+).default(guardPiE);
+process.env.PI_WRITE_SCOPE = scoped;
+await fire(guardPiE, "session_start", {}, gctx);
+check(
+	"explicit $PI_WRITE_SCOPE enforces with no loop at all",
+	(await fire(guardPiE, "tool_call", evil, gctx))?.block === true,
+);
+delete process.env.PI_WRITE_SCOPE;
+
+wear("work");
 
 // unscoped session: no latch, everything passes
 const guardPi2 = makePi();

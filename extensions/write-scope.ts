@@ -4,11 +4,25 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 import { pkgRoot } from "../lib/pkg-root.ts";
 
-// Fail-closed write containment for scoped sessions (fleet workers).
-// Opt-in: a session is scoped only if <cwd>/.pi/write-scope or $PI_WRITE_SCOPE
-// declares allowed write prefixes (one path per line / colon-separated).
-// No scope signal = unrestricted. Scope present but empty/unreadable = deny all
-// writes. Containment against strays, not a security boundary — pair with
+// Fail-closed write containment for sessions working the gantt pipeline.
+//
+// Two conditions, BOTH required before a single write is blocked:
+//
+//   1. a scope exists — <cwd>/.pi/write-scope or $PI_WRITE_SCOPE declares
+//      allowed write prefixes (one path per line / colon-separated);
+//   2. this session is inside the pipeline — see inPipeline() below.
+//
+// Either one missing = unrestricted. That second condition is the whole point:
+// a scope file is a property of a *checkout*, not of what a session is doing in
+// it. A worktree keeps its .pi/write-scope forever, so the old
+// scope-file-implies-enforce rule meant every later session in that directory
+// — reading, exploring, fixing something unrelated — inherited a dead worker's
+// containment and got blocked writing files it plainly owned. Scope now
+// follows the work: it binds while a loop is being worked and lifts the moment
+// it is not.
+//
+// Scope present but empty/unreadable, inside the pipeline = deny all writes.
+// Containment against strays, not a security boundary — pair with
 // pi-sandbox.sh for OS-level confinement.
 //
 // Scope is latched once at session_start from the session's own cwd, so a Bash
@@ -26,6 +40,35 @@ const DD_OF = /\bdd\b[^;&|]*?\bof=([^\s;&|<>()]+)/g;
 const SED_I = /\bsed\s+(-[^\s;&|]*i[^\s;&|]*)((?:\s+[^\s;&|<>()]+)+)/g;
 
 let scope: string[] | null = null;
+
+// Is this session inside the gantt pipeline right now?
+//
+// Three ways in, and they differ in lifetime on purpose:
+//
+//   role      gantt publishes globalThis.__gantt.role on every mode change
+//             ("work" | "plan" | undefined). Live state, so an interactive
+//             session is contained for exactly as long as it is working the
+//             board and free again after `/gantt plan stop` or a fresh
+//             session. This is the condition that fixes the everyday case.
+//   worker    CREW_HANDLE is set by crew on every worker it spawns
+//             (crew/extensions/run.ts). A worker is dispatched work by
+//             definition, so it stays contained for its whole life whether or
+//             not it ever calls the gantt tool itself — a worker that wandered
+//             out of its worktree between claiming and closing is the exact
+//             stray this guard exists for.
+//   explicit  $PI_WRITE_SCOPE was set in the environment. Nothing in this
+//             workspace sets it, so it means a caller deliberately asked for
+//             containment; honour it unconditionally rather than second-guess.
+//
+// Deliberately NOT a way in: the presence of .pi/write-scope on disk. That is
+// the stale signal this predicate exists to stop trusting.
+function inPipeline(): boolean {
+	const role = (globalThis as any).__gantt?.role;
+	if (role === "work" || role === "plan") return true;
+	if (process.env.CREW_HANDLE) return true;
+	const env = process.env.PI_WRITE_SCOPE;
+	return env !== undefined && env !== "";
+}
 
 // Only `~` / `~/…` expand; `~user` stays literal. The old any-`~`-prefix
 // version silently mangled `~user/x` into $HOME + "user/x".
@@ -154,6 +197,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("tool_call", async (event, ctx) => {
 		if (scope === null) return; // unscoped
+		if (!inPipeline()) return; // scoped checkout, but not working the pipeline
 		const cwd = ctx.cwd ?? process.cwd();
 		const prefixes = scope;
 		let targets: string[] = [];
