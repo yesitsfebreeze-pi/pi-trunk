@@ -348,28 +348,6 @@ const anywhere = await fire(
 );
 check("unscoped session untouched", anywhere?.block !== true);
 
-// ── worktree hook wiring: session_start writes pi-subagents' config so
-// every worktree: true worker actually gets scoped
-const fakeHome = join(SCRATCH, "fakehome");
-mkdirSync(fakeHome, { recursive: true });
-const prevHome = process.env.HOME;
-process.env.HOME = fakeHome;
-const guardPi3 = makePi();
-(
-	await import(
-		pathToFileURL(join(SCRATCH, "extensions/write-scope.ts")).href + "?wire"
-	)
-).default(guardPi3);
-await fire(guardPi3, "session_start", {}, { cwd: free, ui: { notify: () => {} } });
-process.env.HOME = prevHome;
-const subagentCfg = join(fakeHome, ".pi/agent/extensions/subagent/config.json");
-check(
-	"session_start wires the worktree-setup hook into pi-subagents config",
-	existsSync(subagentCfg) &&
-		JSON.parse(readFileSync(subagentCfg, "utf8")).worktreeSetupHook ===
-			join(SCRATCH, "worktree-setup.sh"),
-);
-
 // ── worktree-setup.sh round trip
 const wt = join(SCRATCH, "wt");
 mkdirSync(wt, { recursive: true });

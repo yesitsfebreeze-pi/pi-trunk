@@ -40,9 +40,11 @@ lib/trunk-bus).
 
   This is stray-containment, not a security boundary: a session can always
   unlock itself. OS-level confinement is `pi-sandbox.sh`.
-- **worktree-setup.sh** — pi-subagents worktree hook: writes
-  `.pi/write-scope = <worktreePath>` into each fresh worktree, so every
-  isolated worker is auto-confined. Zero per-launch wiring.
+- **worktree-setup.sh** — writes `.pi/write-scope = <worktreePath>` into
+  each fresh worktree, so every isolated worker is auto-confined. `trunk_dispatch`
+  mirrors this script's logic directly; a future worktree host can point at it
+  explicitly. (Previously wired as a `pi-subagents` `worktreeSetupHook`, but
+  that host is no longer installed — see D8 in `docs/improvements.md`.)
 - **`trunk_dispatch`** — tool: create an isolated git worktree with
   write-scope pre-configured, for spawning a sub-agent. Returns the worktree
   path, branch name, and a `pi -p` command to run the agent there. Use with
