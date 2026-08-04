@@ -4,33 +4,38 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 import { pkgRoot } from "../lib/pkg-root.ts";
 
-// Fail-closed write containment for sessions working the gantt pipeline.
+// Fail-closed write containment for sessions working the gantt pipeline —
+// and, since the `/scope` command, for any session that declares a scope
+// itself.
 //
 // Two conditions, BOTH required before a single write is blocked:
 //
 //   1. a scope exists — <cwd>/.pi/write-scope or $PI_WRITE_SCOPE declares
-//      allowed write prefixes (one path per line / colon-separated);
-//   2. this session is inside the pipeline — see inPipeline() below.
+//      allowed write prefixes (one path per line / colon-separated), OR the
+//      session set one itself via `/scope set`;
+//   2. enforcement is ON — see enforcement() below.
 //
-// Either one missing = unrestricted. That second condition is the whole point:
-// a scope file is a property of a *checkout*, not of what a session is doing in
-// it. A worktree keeps its .pi/write-scope forever, so the old
-// scope-file-implies-enforce rule meant every later session in that directory
-// — reading, exploring, fixing something unrelated — inherited a dead worker's
-// containment and got blocked writing files it plainly owned. Scope now
-// follows the work: it binds while a loop is being worked and lifts the moment
-// it is not.
+// Either one missing = unrestricted. Containment against strays, not a
+// security boundary — pair with pi-sandbox.sh for OS-level confinement. A
+// session can always bypass its own scope: `/scope unlock` forces
+// enforcement off for the rest of the session. That is intentional: this
+// guard exists to catch stray writes from a well-behaved agent that is
+// *wrongly scoped*, not to constrain a hostile one (the OS sandbox does
+// that). The blocked-worker case — dispatched to an empty worktree but
+// needing the main repo — is exactly the wrong-scope case `/scope` exists
+// to fix in-flight, without a restart.
 //
-// Scope present but empty/unreadable, inside the pipeline = deny all writes.
-// Containment against strays, not a security boundary — pair with
-// pi-sandbox.sh for OS-level confinement.
+// Scope present but empty/unreadable, enforcement on = deny all writes.
 //
-// Scope is latched once at session_start from the session's own cwd, so a Bash
-// `cd` into another checkout cannot re-derive a broader scope. A dispatch may
-// grant ADDITIONAL prefixes via $PI_WRITE_SCOPE_EXTRA (same format); these
-// merge into an already-scoped session so a worker dispatched to repo X can
-// still write the board that governs it in repo Y, without losing worktree
-// containment. Ignored when unscoped.
+// Scope is latched once at session_start from the session's own cwd, so a
+// Bash `cd` into another checkout cannot re-derive a broader scope. A
+// dispatch may grant ADDITIONAL prefixes via $PI_WRITE_SCOPE_EXTRA (same
+// format); these merge into an already-scoped session so a worker
+// dispatched to repo X can still write the board that governs it in repo Y,
+// without losing worktree containment. Ignored when unscoped. `/scope set`
+// replaces the latched scope in-memory for this session only — it does not
+// mutate the file (the file is the dispatcher's contract; the command is
+// the session's escape valve).
 
 const FILE_TOOLS = new Set(["write", "edit"]);
 const REDIR = /(?<![\d\->])&?\d?>>?\s*([^\s;&|<>()]+)/g;
@@ -40,6 +45,18 @@ const DD_OF = /\bdd\b[^;&|]*?\bof=([^\s;&|<>()]+)/g;
 const SED_I = /\bsed\s+(-[^\s;&|]*i[^\s;&|]*)((?:\s+[^\s;&|<>()]+)+)/g;
 
 let scope: string[] | null = null;
+// Where the latched scope came from — for `/scope status`.
+let source: "env" | "file" | "command" | "none" = "none";
+
+// Manual override layered on top of the live pipeline signal:
+//   null  → follow the pipeline (default; enforcement = inPipeline())
+//   "on"  → force enforcement ON, independent of the pipeline
+//   "off" → force enforcement OFF (the `/scope unlock` bypass)
+//
+// Not latched at session_start: it is whatever the session last asked for.
+// Starts null so the existing live-pipeline behaviour is unchanged until a
+// command touches it.
+let override: "on" | "off" | null = null;
 
 // Is this session inside the gantt pipeline right now?
 //
@@ -70,6 +87,16 @@ function inPipeline(): boolean {
 	return env !== undefined && env !== "";
 }
 
+// Enforcement is the live pipeline signal, unless a `/scope` command has
+// pinned it. This is the seam that decouples scoping from the pipeline: the
+// pipeline auto-enables enforcement (it *uses* scoping), but a session can
+// turn it on (`/scope lock`) or off (`/scope unlock`) on its own authority.
+function enforcement(): boolean {
+	if (override === "off") return false;
+	if (override === "on") return true;
+	return inPipeline();
+}
+
 // Only `~` / `~/…` expand; `~user` stays literal. The old any-`~`-prefix
 // version silently mangled `~user/x` into $HOME + "user/x".
 const expandHome = (p: string): string =>
@@ -90,15 +117,19 @@ function latchScope(cwd: string): void {
 	const env = process.env.PI_WRITE_SCOPE;
 	if (env !== undefined && env !== "") {
 		scope = parseScope(env, cwd);
+		source = "env";
 	} else {
 		const f = join(cwd, ".pi", "write-scope");
 		if (!existsSync(f)) {
 			scope = null; // unscoped — unrestricted
+			source = "none";
 		} else {
 			try {
 				scope = parseScope(readFileSync(f, "utf8"), cwd);
+				source = "file";
 			} catch {
 				scope = []; // scoped but unreadable — fail closed
+				source = "file";
 			}
 		}
 	}
@@ -187,6 +218,146 @@ function wireWorktreeHook(): void {
 	writeFileSync(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`);
 }
 
+// `/scope` — the session's own control surface over its write containment.
+// The pipeline auto-enables enforcement; this command is the escape valve for
+// the wrongly-scoped session (the blocked worker) and the on-ramp for using
+// scoping outside the pipeline at all. Subcommands:
+//
+//   status          show scope, source, enforcement state (default)
+//   set <paths...>  replace the allowed prefixes; enforces on
+//   add <paths...>  append prefixes; enforces on
+//   clear           drop the scope entirely (unrestricted)
+//   unlock          bypass: force enforcement OFF for this session
+//   lock            force enforcement ON (independent of the pipeline)
+//   auto            restore default: follow the pipeline signal
+//   reload          re-derive scope from file/env (after editing the file)
+function registerScopeCommand(pi: ExtensionAPI): void {
+	const say = (ctx: any, msg: string) =>
+		(ctx as any)?.ui?.notify?.(msg, "info");
+
+	const status = (ctx: any): string => {
+		const enforced = enforcement();
+		const lines: string[] = [];
+		lines.push(
+			`write-scope: ${enforced ? "ENFORCED" : "unrestricted"}`,
+		);
+		if (scope === null) {
+			lines.push("  scope: none");
+		} else if (scope.length === 0) {
+			lines.push("  scope: (empty — fail closed when enforced)");
+		} else {
+			lines.push(`  scope (${source}):`);
+			for (const p of scope) lines.push(`    ${p}`);
+		}
+		const mode =
+			override === "off"
+				? "unlocked (bypass)"
+				: override === "on"
+					? "locked (manual)"
+					: "auto (follows pipeline)";
+		lines.push(`  override: ${mode}`);
+		lines.push(`  pipeline: ${inPipeline() ? "in" : "out"}`);
+		return lines.join("\n");
+	};
+
+	pi.registerCommand("scope", {
+		description:
+			"Write-scope control: status|set|add|clear|unlock|lock|auto|reload. `unlock` bypasses containment for this session.",
+		handler: async (args: string, ctx: any) => {
+			const cwd = (ctx as any)?.cwd ?? process.cwd();
+			const raw = String(args || "").trim();
+			const sp = raw.indexOf(" ");
+			const sub = (sp < 0 ? raw : raw.slice(0, sp)).toLowerCase();
+			const rest = sp < 0 ? "" : raw.slice(sp + 1).trim();
+
+			switch (sub) {
+				case "":
+				case "status": {
+					say(ctx, status(ctx));
+					return;
+				}
+				case "set": {
+					if (!rest) {
+						say(ctx, "usage: /scope set <path...>");
+						return;
+					}
+					scope = parseScope(rest, cwd);
+					source = "command";
+					override = "on";
+					say(
+						ctx,
+						`scope set to ${scope.length} prefix(es); enforcement ON (manual).`,
+					);
+					return;
+				}
+				case "add": {
+					if (!rest) {
+						say(ctx, "usage: /scope add <path...>");
+						return;
+					}
+					const extra = parseScope(rest, cwd);
+					scope = [...(scope ?? []), ...extra];
+					source = "command";
+					override = "on";
+					say(
+						ctx,
+						`added ${extra.length} prefix(es); scope now ${scope.length}; enforcement ON (manual).`,
+					);
+					return;
+				}
+				case "clear": {
+					scope = null;
+					source = "none";
+					override = null;
+					say(ctx, "scope cleared — unrestricted.");
+					return;
+				}
+				case "unlock": {
+					override = "off";
+					say(
+						ctx,
+						"write-scope UNLOCKED — enforcement off for this session. `/scope auto` or `/scope lock` to resume.",
+					);
+					return;
+				}
+				case "lock": {
+					if (scope === null) {
+						say(ctx, "no scope set; use `/scope set <path...>` first.");
+						return;
+					}
+					override = "on";
+					say(ctx, "write-scope LOCKED — enforcement on (manual).");
+					return;
+				}
+				case "auto": {
+					override = null;
+					say(
+						ctx,
+						`override cleared — following pipeline (${inPipeline() ? "enforced" : "unrestricted"}).`,
+					);
+					return;
+				}
+				case "reload": {
+					latchScope(cwd);
+					override = null;
+					say(
+						ctx,
+						scope === null
+							? "reloaded — no scope (unrestricted)."
+							: `reloaded — scope from ${source}, ${scope.length} prefix(es); following pipeline.`,
+					);
+					return;
+				}
+				default:
+					say(
+						ctx,
+						"usage: /scope status|set <p...>|add <p...>|clear|unlock|lock|auto|reload",
+					);
+			}
+		},
+	});
+}
+
 export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		latchScope(ctx.cwd ?? process.cwd());
@@ -195,9 +366,11 @@ export default function (pi: ExtensionAPI) {
 		} catch {}
 	});
 
+	registerScopeCommand(pi);
+
 	pi.on("tool_call", async (event, ctx) => {
 		if (scope === null) return; // unscoped
-		if (!inPipeline()) return; // scoped checkout, but not working the pipeline
+		if (!enforcement()) return; // bypassed (unlock) or not in pipeline
 		const cwd = ctx.cwd ?? process.cwd();
 		const prefixes = scope;
 		let targets: string[] = [];
@@ -215,7 +388,7 @@ export default function (pi: ExtensionAPI) {
 			return {
 				block: true,
 				reason:
-					"write-scope: this session is scoped but has no allowed write prefixes; failing closed.",
+					"write-scope: this session is scoped but has no allowed write prefixes; failing closed. `/scope unlock` to bypass, `/scope set <path>` to repoint.",
 			};
 		}
 		for (const raw of targets) {
@@ -223,7 +396,7 @@ export default function (pi: ExtensionAPI) {
 			if (t && !inScope(t, prefixes)) {
 				return {
 					block: true,
-					reason: `write-scope: ${t} is outside this session's scope. Allowed: ${prefixes.join(", ")}`,
+					reason: `write-scope: ${t} is outside this session's scope. Allowed: ${prefixes.join(", ")}. \`/scope unlock\` to bypass, \`/scope set <path>\` to repoint.`,
 				};
 			}
 		}

@@ -240,6 +240,95 @@ delete process.env.PI_WRITE_SCOPE;
 
 wear("work");
 
+// ── /scope command: the session's own control over its containment.
+// guardPi is scoped (from file) and in a `work` loop, so writes outside
+// `scoped` are blocked. The command is the escape valve + the on-ramp for
+// using scoping with no pipeline at all.
+const scopeCmd = guardPi.commands.get("scope");
+check("/scope registered", scopeCmd !== undefined);
+const capture = [];
+const capCtx = { cwd: scoped, ui: { notify: (m) => capture.push(m) } };
+const runScope = (arg) => scopeCmd.handler(arg, capCtx);
+
+// status runs and reports enforced state
+runScope("status");
+check("/scope status reports ENFORCED", capture.some((m) => m.includes("ENFORCED")));
+
+// unlock: the bypass. A previously-blocked write now passes.
+runScope("unlock");
+check(
+	"/scope unlock bypasses containment",
+	(await fire(guardPi, "tool_call", evil, gctx))?.block !== true,
+);
+// auto: restore default → pipeline (work) enforces again
+runScope("auto");
+check(
+	"/scope auto re-enforces under the pipeline",
+	(await fire(guardPi, "tool_call", evil, gctx))?.block === true,
+);
+
+// lock: enforce independently of the pipeline. Outside any loop now.
+wear(undefined);
+runScope("lock");
+check(
+	"/scope lock enforces with no pipeline",
+	(await fire(guardPi, "tool_call", evil, gctx))?.block === true,
+);
+runScope("auto");
+check(
+	"/scope auto lifts containment outside the pipeline",
+	(await fire(guardPi, "tool_call", evil, gctx))?.block !== true,
+);
+
+// set: repoint the scope mid-session. The blocked-worker fix — scope was
+// the empty worktree, repoint at the real repo. Old scope now blocks; new
+// scope passes.
+const realRepo = join(SCRATCH, "real-repo");
+mkdirSync(join(realRepo, "src"), { recursive: true });
+runScope(`set ${realRepo}`);
+check(
+	"/scope set blocks the old scope path",
+	(await fire(guardPi, "tool_call", evil, gctx))?.block === true,
+);
+check(
+	"/scope set allows the new scope path",
+	(await fire(
+		guardPi,
+		"tool_call",
+		{ toolName: "write", input: { path: join(realRepo, "src/a.rs"), content: "x" } },
+		gctx,
+	))?.block !== true,
+);
+
+// add: append a prefix, keep enforcement.
+const extraRepo = join(SCRATCH, "extra-repo");
+mkdirSync(extraRepo, { recursive: true });
+runScope(`add ${extraRepo}`);
+check(
+	"/scope add allows the appended prefix",
+	(await fire(
+		guardPi,
+		"tool_call",
+		{ toolName: "write", input: { path: join(extraRepo, "b.rs"), content: "x" } },
+		gctx,
+	))?.block !== true,
+);
+
+// clear: drop the scope entirely → unrestricted, even under the pipeline.
+wear("work");
+runScope("clear");
+check(
+	"/scope clear makes the session unrestricted",
+	(await fire(guardPi, "tool_call", evil, gctx))?.block !== true,
+);
+
+// reload: re-derive from the file (still on disk pointing at `scoped`).
+runScope("reload");
+check(
+	"/scope reload re-derives scope from the file",
+	(await fire(guardPi, "tool_call", evil, gctx))?.block === true,
+);
+
 // unscoped session: no latch, everything passes
 const guardPi2 = makePi();
 (

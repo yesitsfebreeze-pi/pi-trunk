@@ -12,8 +12,8 @@ lib/trunk-bus).
   `skills/worktrunk/SKILL.md`, harness: `worktrunk.sh`.
 - **write-scope** — guard that binds to the *work*, not to the directory. It
   blocks a write outside the declared tree only when **both** hold: a scope
-  exists (`<cwd>/.pi/write-scope` or `$PI_WRITE_SCOPE`) **and** the session is
-  inside the gantt pipeline. Three ways to be inside it:
+  exists (`<cwd>/.pi/write-scope` or `$PI_WRITE_SCOPE`) **and** enforcement
+  is on. The pipeline auto-enables enforcement three ways:
   `globalThis.__gantt.role` is `work` or `plan` (gantt publishes it on every
   mode change, so containment lifts the moment you leave the loop — no
   restart), `$CREW_HANDLE` is set (a crew worker is dispatched work by
@@ -24,6 +24,22 @@ lib/trunk-bus).
   keeps its `.pi/write-scope` forever, so the old rule meant every later
   session in that checkout inherited a finished worker's containment and got
   blocked writing files it plainly owned.
+- **/scope** — the session's own control over its containment, layered on top
+  of the pipeline signal. The escape valve for a wrongly-scoped session (the
+  worker dispatched to an empty worktree but needing the main repo) and the
+  on-ramp for using scoping with no pipeline at all:
+  - `/scope unlock` — bypass: force enforcement **off** for this session.
+  - `/scope lock` — force enforcement **on**, independent of the pipeline.
+  - `/scope auto` — restore default (follow the pipeline).
+  - `/scope set <paths...>` — repoint the allowed prefixes mid-session
+    (in-memory; does not mutate the file).
+  - `/scope add <paths...>` — append prefixes.
+  - `/scope clear` — drop the scope entirely (unrestricted).
+  - `/scope reload` — re-derive from file/env after editing it.
+  - `/scope status` — show scope, source, enforcement state.
+
+  This is stray-containment, not a security boundary: a session can always
+  unlock itself. OS-level confinement is `pi-sandbox.sh`.
 - **worktree-setup.sh** — pi-subagents worktree hook: writes
   `.pi/write-scope = <worktreePath>` into each fresh worktree, so every
   isolated worker is auto-confined. Zero per-launch wiring.
