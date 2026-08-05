@@ -119,11 +119,11 @@ export default function (pi: ExtensionAPI) {
 
 	function render(): void {
 		if (!active) {
-			ui?.setStatus?.(STATUS_KEY, "trunk 0 open");
+			ui?.setStatus?.(STATUS_KEY, "0 open");
 			return;
 		}
 		const what = roam ? "roam" : (focus ?? "open");
-		const label = `trunk #${iteration} ${what.length > 28 ? `${what.slice(0, 28)}…` : what}`;
+		const label = `#${iteration} ${what.length > 28 ? `${what.slice(0, 28)}…` : what}`;
 		ui?.setStatus?.(
 			STATUS_KEY,
 			ui?.theme?.fg("accent", label) ?? label,
