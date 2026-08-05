@@ -107,7 +107,7 @@ async function sweepOrphans(ctx: any): Promise<void> {
 	if (!existsSync(wtRoot)) return;
 	const run = async (cmd: string[]) => {
 		try {
-			return await execFileP("git", cmd, { cwd, encoding: "utf8", timeout: 15_000 });
+			return (await execFileP("git", cmd, { cwd, encoding: "utf8", timeout: 15_000 })).stdout;
 		} catch {
 			return null;
 		}
@@ -142,9 +142,9 @@ async function sweepOrphans(ctx: any): Promise<void> {
 		// ahead of main. Both are checked per-tree before removal.
 		let dirty = 0;
 		try {
-			const d = await execFileP("git", ["status", "--porcelain"], {
+			const d = (await execFileP("git", ["status", "--porcelain"], {
 				cwd: t, encoding: "utf8", timeout: 10_000,
-			});
+			})).stdout;
 			dirty = d.trim().length;
 		} catch {
 			dirty = 1;
@@ -152,9 +152,9 @@ async function sweepOrphans(ctx: any): Promise<void> {
 		if (dirty) continue;
 		let ahead = 0;
 		try {
-			const a = await execFileP("git", ["rev-list", "--count", "main..HEAD"], {
+			const a = (await execFileP("git", ["rev-list", "--count", "main..HEAD"], {
 				cwd: t, encoding: "utf8", timeout: 10_000,
-			});
+			})).stdout;
 			ahead = parseInt(a.trim(), 10) || 0;
 		} catch {
 			ahead = 1;
@@ -368,7 +368,7 @@ export default function (pi: ExtensionAPI) {
 
 			const run = async (cmd: string[]): Promise<string> => {
 				try {
-					return await execFileP("git", cmd, { cwd, encoding: "utf8", timeout: 15_000 });
+					return (await execFileP("git", cmd, { cwd, encoding: "utf8", timeout: 15_000 })).stdout;
 				} catch (e: any) {
 					return `git ${cmd.join(" ")} failed: ${e?.message || e}`;
 				}
@@ -459,7 +459,7 @@ export default function (pi: ExtensionAPI) {
 						await execFileP("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
 							cwd, encoding: "utf8", timeout: 5_000,
 						})
-					).trim();
+					).stdout.trim();
 				} catch {}
 			}
 			if (!base || base === "HEAD") base = "main";
