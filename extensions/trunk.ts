@@ -119,7 +119,7 @@ export default function (pi: ExtensionAPI) {
 
 	function render(): void {
 		if (!active) {
-			ui?.setStatus?.(STATUS_KEY, undefined);
+			ui?.setStatus?.(STATUS_KEY, "trunk 0 open");
 			return;
 		}
 		const what = roam ? "roam" : (focus ?? "open");
