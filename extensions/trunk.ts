@@ -1,9 +1,14 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { pkgRoot } from "../lib/pkg-root.ts";
 import { registerRoutine } from "../lib/trunk-bus.ts";
+
+// git worktree ops are slow-child (a worktree add does a checkout); per
+// AGENTS.md's slow-child rule they run async so the loop stays responsive.
+const execFileP = promisify(execFile);
 
 // Work trunk: experiments run in a long-lived git worktree, as a routine that
 // does not stop by itself.
@@ -285,17 +290,17 @@ export default function (pi: ExtensionAPI) {
 				details: {},
 			});
 
-			const run = (cmd: string[]): string => {
+			const run = async (cmd: string[]): Promise<string> => {
 				try {
-					return execFileSync("git", cmd, { cwd, encoding: "utf8", timeout: 15_000 });
+					return await execFileP("git", cmd, { cwd, encoding: "utf8", timeout: 15_000 });
 				} catch (e: any) {
 					return `git ${cmd.join(" ")} failed: ${e?.message || e}`;
 				}
 			};
 
 			if (action === "prune") {
-				run(["worktree", "prune"]);
-				const left = run(["worktree", "list"]).trim();
+				await run(["worktree", "prune"]);
+				const left = (await run(["worktree", "list"])).trim();
 				out.push(left || "no worktrees");
 				return {
 					content: [{ type: "text" as const, text: out.join("\n") }],
@@ -304,7 +309,7 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (action === "remove") {
-				const list = run(["worktree", "list", "--porcelain"]);
+				const list = await run(["worktree", "list", "--porcelain"]);
 				const targets: string[] = [];
 				const lines = list.split("\n");
 				let wt = "";
@@ -327,13 +332,13 @@ export default function (pi: ExtensionAPI) {
 					return err(out.join("\n"));
 				}
 				for (const t of targets) {
-					const r = run(["worktree", "remove", "--force", t]);
+					const r = await run(["worktree", "remove", "--force", t]);
 					if (r.startsWith("git worktree")) out.push(`failed: ${t} — ${r}`);
 					else out.push(`removed ${t}`);
 				}
-				run(["worktree", "prune"]);
+				await run(["worktree", "prune"]);
 				out.push("");
-				out.push(run(["worktree", "list"]).trim() || "no worktrees remain");
+				out.push((await run(["worktree", "list"])).trim() || "no worktrees remain");
 				return {
 					content: [{ type: "text" as const, text: out.join("\n") }],
 					details: {},
@@ -341,7 +346,7 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			// list — default
-			const list = run(["worktree", "list"]).trim();
+			const list = (await run(["worktree", "list"])).trim();
 			out.push(list || "no worktrees");
 			return {
 				content: [{ type: "text" as const, text: out.join("\n") }],
@@ -374,7 +379,7 @@ export default function (pi: ExtensionAPI) {
 			// Create worktree (parent dir first; git won't create nested missing parents)
 			try {
 				mkdirSync(join(cwd, ".pi", "worktrees"), { recursive: true });
-				execFileSync("git", ["worktree", "add", "-b", name, wpath, base], {
+				await execFileP("git", ["worktree", "add", "-b", name, wpath, base], {
 					cwd, stdio: ["ignore", "pipe", "ignore"], timeout: 15_000,
 				});
 			} catch (e: any) {
