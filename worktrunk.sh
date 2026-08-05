@@ -11,8 +11,10 @@
 # One trunk per agent (WORKTRUNK_AGENT, default `solo`): two agents editing the
 # same file get two checkouts and two branches, never one contested file.
 #
-# State: $XDG_STATE_HOME/worktrunk/<repo>/<agent>/ — machine-local, outside the
-# repo, so an experiment cannot be committed by accident. Deps: git + bash.
+# Worktrees live under $MAIN/.pi/worktrees/<agent>/ — inside the repo but
+# gitignored, so an experiment cannot be committed by accident and disk stays
+# reclaimable from one place. Per-agent bookkeeping (base, log) is machine-local
+# under $XDG_STATE_HOME/worktrunk/<repo>/<agent>/. Deps: git + bash.
 set -u
 
 AGENT="$(printf '%s' "${WORKTRUNK_AGENT:-solo}" | tr -c 'A-Za-z0-9._-' '-')"
@@ -60,9 +62,9 @@ MAIN="$(cd "$common/.." && pwd -P)" || die "cannot resolve the main worktree"
 
 SLUG="$(basename "$MAIN")-$(printf '%s' "$MAIN" | cksum | cut -d' ' -f1)"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/worktrunk/$SLUG"
-CELL="$STATE/$AGENT"
-TRUNK="$CELL/tree"
-META="$CELL/base"
+WTDIR="$MAIN/.pi/worktrees"
+TRUNK="$WTDIR/$AGENT"
+META="$STATE/$AGENT/base"
 LOG="$STATE/log"
 BRANCH="worktrunk/$AGENT"
 
@@ -121,7 +123,11 @@ cmd_open() {
 	local base
 	base="$(git -C "$MAIN" symbolic-ref --quiet --short HEAD)" ||
 		die "the main checkout is in detached HEAD — check out a branch first"
-	mkdir -p "$CELL"
+	mkdir -p "$WTDIR"
+	mkdir -p "$STATE/$AGENT"
+	if ! git -C "$MAIN" check-ignore -q "$WTDIR" 2>/dev/null; then
+		printf 'worktrunk: WARN %s is not gitignored — add "/.pi/worktrees/" to .gitignore\n' "$WTDIR" >&2
+	fi
 	git -C "$MAIN" worktree prune
 	if [ ! -e "$TRUNK/.git" ]; then
 		[ -e "$TRUNK" ] && die "$TRUNK exists and is not a worktree — remove it"
@@ -197,17 +203,17 @@ cmd_log() {
 
 cmd_list() {
 	local d name changed found=0
-	[ -d "$STATE" ] || {
+	[ -d "$WTDIR" ] || {
 		printf 'no trunks\n'
 		return 0
 	}
-	for d in "$STATE"/*/; do
+	for d in "$WTDIR"/*/; do
 		d="${d%/}"
-		[ -e "$d/tree/.git" ] || continue
+		[ -e "$d/.git" ] || continue
 		found=1
 		name="$(basename "$d")"
-		changed="$(git -C "$d/tree" status --porcelain | wc -l | tr -d ' ')"
-		printf '%s\t%s\tchanged %s\n' "$name" "$d/tree" "$changed"
+		changed="$(git -C "$d" status --porcelain | wc -l | tr -d ' ')"
+		printf '%s\t%s\tchanged %s\n' "$name" "$d" "$changed"
 	done
 	[ "$found" -eq 1 ] || printf 'no trunks\n'
 }
@@ -219,7 +225,7 @@ cmd_close() {
 	fi
 	git -C "$MAIN" worktree prune
 	git -C "$MAIN" branch -D "$BRANCH" >/dev/null 2>&1
-	rm -rf "$CELL"
+	rm -rf "$STATE/$AGENT"
 	printf 'closed %s\n' "$AGENT"
 }
 

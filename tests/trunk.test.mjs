@@ -48,10 +48,12 @@ const check = (name, cond, extra = "") =>
 const makePi = () => {
 	const handlers = new Map();
 	const commands = new Map();
+	const tools = new Map();
 	const sent = [];
 	return {
 		handlers,
 		commands,
+		tools,
 		sent,
 		on(name, fn) {
 			if (!handlers.has(name)) handlers.set(name, []);
@@ -61,7 +63,7 @@ const makePi = () => {
 			commands.set(name, spec);
 		},
 		registerTool(spec) {
-			// no-op for trunk_dispatch tool
+			tools.set(spec.name, spec);
 		},
 		sendUserMessage(text) {
 			sent.push(text);
@@ -84,6 +86,10 @@ const trunkPi = makePi();
 	await import(pathToFileURL(join(SCRATCH, "extensions/trunk.ts")).href)
 ).default(trunkPi);
 check("/trunk registered", trunkPi.commands.has("trunk"));
+check("trunk_dispatch registered", trunkPi.tools.has("trunk_dispatch"));
+check("trunk_cleanup registered", trunkPi.tools.has("trunk_cleanup"));
+const dispatchProps = trunkPi.tools.get("trunk_dispatch")?.parameters?.properties || {};
+check("trunk_dispatch has no `path` override", !("path" in dispatchProps));
 
 const bus = await import(pathToFileURL(join(SCRATCH, "lib/trunk-bus.ts")).href);
 let driver = null;
@@ -376,6 +382,56 @@ check(
 );
 
 for (const line of results) console.log(line);
+
+// ── confinement: trunk_dispatch ALWAYS places worktrees under .pi/worktrees,
+// ignoring any `path` a caller tries to pass. And trunk_cleanup refuses to
+// touch anything outside .pi/worktrees. This is the hard guarantee the package
+// exists to make: it is impossible to create or remove a worktree elsewhere.
+const gitRepo = join(SCRATCH, "gitrepo");
+rmSync(gitRepo, { recursive: true, force: true });
+mkdirSync(gitRepo, { recursive: true });
+execSync("git init -q -b main", { cwd: gitRepo });
+execSync('git config user.email t@t.tst && git config user.name t', { cwd: gitRepo });
+writeFileSync(join(gitRepo, "f.txt"), "x");
+execSync("git add -A && git commit -q -m init", { cwd: gitRepo });
+
+const dispPi = makePi();
+(
+	await import(pathToFileURL(join(SCRATCH, "extensions/trunk.ts")).href + "?disp")
+).default(dispPi);
+const dispatch = dispPi.tools.get("trunk_dispatch");
+const cwdSave = process.cwd();
+process.chdir(gitRepo);
+const dispOut = await dispatch.execute("id", {
+	path: join(SCRATCH, "never-here"),
+	branch: "pi-dispatch-test",
+});
+process.chdir(cwdSave);
+const dispText = dispOut.content[0].text;
+results.push(`${!dispText.startsWith("Failed") ? "PASS" : "FAIL"}  dispatch ignores a passed \`path\` override`);
+results.push(`${dispText.includes(join(gitRepo, ".pi", "worktrees", "pi-dispatch-test")) ? "PASS" : "FAIL"}  dispatch worktree lands under .pi/worktrees`);
+results.push(`${!existsSync(join(SCRATCH, "never-here")) ? "PASS" : "FAIL"}  dispatch did NOT create at the overridden path`);
+const wtList = execSync(`git -C "${gitRepo}" worktree list`, { encoding: "utf8" });
+results.push(`${wtList.includes(join(".pi", "worktrees", "pi-dispatch-test")) ? "PASS" : "FAIL"}  git sees the worktree under .pi`);
+execSync(`git -C "${gitRepo}" worktree remove --force "${join(gitRepo, ".pi", "worktrees", "pi-dispatch-test")}"`, { stdio: "ignore" });
+execSync(`git -C "${gitRepo}" branch -D pi-dispatch-test`, { stdio: "ignore" });
+
+// trunk_cleanup refuses to remove a worktree outside .pi/worktrees — stranded
+// trees from other tooling are a manual, per-tree call, never this tool's job.
+const cleanPi = makePi();
+(
+	await import(pathToFileURL(join(SCRATCH, "extensions/trunk.ts")).href + "?clean")
+).default(cleanPi);
+const cleanCwdSave = process.cwd();
+process.chdir(gitRepo);
+const refuseOut = await cleanPi.tools.get("trunk_cleanup").execute("id", {
+	action: "remove",
+	path: join(SCRATCH, "outside-tree"),
+});
+process.chdir(cleanCwdSave);
+results.push(`${refuseOut.content[0].text.includes("refusing") ? "PASS" : "FAIL"}  cleanup refuses a path outside .pi/worktrees`);
+
+for (const line of results.slice(-7)) console.log(line);
 const failed = results.filter((x) => x.startsWith("FAIL"));
 if (failed.length) {
 	console.error(`\n${failed.length} check(s) failed`);

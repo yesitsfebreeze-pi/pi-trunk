@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { pkgRoot } from "../lib/pkg-root.ts";
 import { registerRoutine } from "../lib/trunk-bus.ts";
@@ -95,6 +95,81 @@ const OFF = `# Work trunk routine — ENDED
 
 The loop no longer re-dispatches. Open trunks (\`worktrunk.sh list\`) still need
 a keep or a drop.`;
+
+// Every worktree this package creates lives under <cwd>/.pi/worktrees — no
+// override, no exception. sweepOrphans runs on session_start to reclaim stale
+// trees a finished session left behind, so disk does not grow without us
+// knowing. A tree is swept only when it has NOTHING to lose: clean, 0 commits
+// ahead of main, untouched for over an hour, and not the cwd itself.
+async function sweepOrphans(ctx: any): Promise<void> {
+	const cwd = process.cwd();
+	const wtRoot = join(cwd, ".pi", "worktrees");
+	if (!existsSync(wtRoot)) return;
+	const run = async (cmd: string[]) => {
+		try {
+			return await execFileP("git", cmd, { cwd, encoding: "utf8", timeout: 15_000 });
+		} catch {
+			return null;
+		}
+	};
+	await run(["worktree", "prune"]);
+	const list = await run(["worktree", "list", "--porcelain"]);
+	if (!list) return;
+	const realCwd = resolve(cwd);
+	const now = Date.now();
+	const candidates: string[] = [];
+	const lines = list.split("\n");
+	let wt = "";
+	for (const ln of lines) {
+		if (ln.startsWith("worktree ")) wt = ln.slice(9).trim();
+		else if (ln === "") {
+			if (
+				wt &&
+				(wt === wtRoot || wt.startsWith(wtRoot + "/")) &&
+				wt !== realCwd
+			) {
+				try {
+					const st = statSync(wt);
+					if (now - st.mtimeMs > 60 * 60 * 1000) candidates.push(wt);
+				} catch {}
+			}
+			wt = "";
+		}
+	}
+	let removed = 0;
+	for (const t of candidates) {
+		// Skip any tree with work to lose: a dirty tree, or one with commits
+		// ahead of main. Both are checked per-tree before removal.
+		let dirty = 0;
+		try {
+			const d = await execFileP("git", ["status", "--porcelain"], {
+				cwd: t, encoding: "utf8", timeout: 10_000,
+			});
+			dirty = d.trim().length;
+		} catch {
+			dirty = 1;
+		}
+		if (dirty) continue;
+		let ahead = 0;
+		try {
+			const a = await execFileP("git", ["rev-list", "--count", "main..HEAD"], {
+				cwd: t, encoding: "utf8", timeout: 10_000,
+			});
+			ahead = parseInt(a.trim(), 10) || 0;
+		} catch {
+			ahead = 1;
+		}
+		if (ahead) continue;
+		const r = await run(["worktree", "remove", "--force", t]);
+		if (r !== null) removed += 1;
+	}
+	if (removed > 0) {
+		ctx?.ui?.notify?.(
+			`Trunk sweep: reclaimed ${removed} stale worktree(s) under .pi/worktrees`,
+			"info",
+		);
+	}
+}
 
 function frame(body: string): string {
 	return [
@@ -218,6 +293,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (active) pending = doctrine(focus, roam); // re-anchor after resume
 		render();
+		void sweepOrphans(ctx); // reclaim stale trees a finished session left behind
 	});
 
 	pi.on("before_agent_start", () => {
@@ -267,7 +343,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "trunk_cleanup",
 		label: "Trunk cleanup",
-		description: "Clean up old git worktrees: prune stale metadata, list remaining trees, remove specific or all pi-dispatch worktrees to reclaim disk.",
+		description: "Clean up git worktrees under .pi/worktrees: prune stale metadata, list remaining trees, remove specific or all to reclaim disk. Never touches worktrees outside .pi/worktrees.",
 		parameters: {
 			type: "object",
 			properties: {
@@ -310,21 +386,23 @@ export default function (pi: ExtensionAPI) {
 
 			if (action === "remove") {
 				const list = await run(["worktree", "list", "--porcelain"]);
+				const wtRoot = join(cwd, ".pi", "worktrees");
+				const underWtRoot = (p: string) => p === wtRoot || p.startsWith(wtRoot + "/");
+				// Refuse to remove any worktree outside .pi/worktrees — those are not
+				// ours (stranded trees from other tooling are a manual, per-tree call).
+				if (args.path && !underWtRoot(args.path)) {
+					return err(`refusing to remove a worktree outside .pi/worktrees: ${args.path}`);
+				}
 				const targets: string[] = [];
 				const lines = list.split("\n");
 				let wt = "";
-				let branch = "";
 				for (const ln of lines) {
 					if (ln.startsWith("worktree ")) wt = ln.slice(9).trim();
-					else if (ln.startsWith("branch ")) branch = ln.slice(7).trim();
 					else if (ln === "") {
-						if (args.path) {
-							if (wt === args.path) targets.push(wt);
-						} else if (branch.includes("pi-dispatch-")) {
-							targets.push(wt);
+						if (wt && underWtRoot(wt) && wt !== cwd) {
+							if (args.path ? wt === args.path : true) targets.push(wt);
 						}
 						wt = "";
-						branch = "";
 					}
 				}
 				if (!targets.length) {
@@ -365,16 +443,29 @@ export default function (pi: ExtensionAPI) {
 			properties: {
 				branch: { type: "string", description: "Branch name for the worktree (default: pi-dispatch-<name>)" },
 				base: { type: "string", description: "Base branch (default: current branch)" },
-				path: { type: "string", description: "Worktree path (default: .pi/worktrees/<branch>)" },
 			},
 			required: [],
 		},
 		execute: async (_id: string, params: any) => {
-			const args = (params ?? {}) as { branch?: string; base?: string; path?: string };
+			const args = (params ?? {}) as { branch?: string; base?: string };
 			const cwd = process.cwd();
 			const name = args.branch || `pi-dispatch-${process.pid}`;
-			const base = args.base || "main";
-			const wpath = args.path || join(cwd, ".pi", "worktrees", name);
+			// Base defaults to the current branch (fall back to main), never to a
+			// detached HEAD. Resolved before the worktree is created.
+			let base = args.base;
+			if (!base) {
+				try {
+					base = (
+						await execFileP("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+							cwd, encoding: "utf8", timeout: 5_000,
+						})
+					).trim();
+				} catch {}
+			}
+			if (!base || base === "HEAD") base = "main";
+			// Hard confinement: the worktree ALWAYS lives under <cwd>/.pi/worktrees.
+			// No caller override is honoured — it is impossible to create one outside.
+			const wpath = join(cwd, ".pi", "worktrees", name);
 
 			// Create worktree (parent dir first; git won't create nested missing parents)
 			try {
