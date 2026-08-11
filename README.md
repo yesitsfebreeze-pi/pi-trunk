@@ -2,7 +2,7 @@
 
 Worktree isolation for [pi](https://github.com/badlogic/pi-mono). One job —
 experiments run in their own tree, writers stay in their lane — merged from
-four former windmill homes (worktrunk, write-scope, worktree-setup,
+four former oilrig homes (worktrunk, write-scope, worktree-setup,
 lib/trunk-bus).
 
 - **/trunk** — `<file|symbol|goal>` runs a measured experiment routine in a
@@ -60,7 +60,7 @@ is the per-session guard, this is the process boundary underneath it.
 ## Install
 
 ```
-pi install git:github.com/yesitsfebreeze/pi-trunk
+pi install git:github.com/pi-oilrig/pi-trunk
 ```
 
 ## Test
